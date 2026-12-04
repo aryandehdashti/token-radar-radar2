@@ -1,3 +1,4 @@
 bundle.json
 bundle.tar.gz
 out/
+node_modules/
