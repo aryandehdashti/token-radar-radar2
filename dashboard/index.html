@@ -17,6 +17,11 @@
 
 <section class="model-note" id="model-note"></section>
 
+<section class="catbreak" id="catbreak">
+  <h3>The pre-token field, by business</h3>
+  <div id="catbars"></div>
+</section>
+
 <div class="controls">
   <input type="text" id="search" placeholder="Search name or slug…" autocomplete="off">
   <select id="cat-filter"><option value="">All categories</option></select>
@@ -61,6 +66,28 @@
     </thead>
     <tbody id="live-rows"></tbody>
   </table>
+</section>
+
+<section class="methodology">
+  <h2>How this radar works</h2>
+  <div class="method-grid">
+    <div class="method-cell">
+      <h4>The question</h4>
+      <p>What would a protocol's token be worth if its record stayed exactly as the snapshot froze it? Not whether a token is coming — nothing here predicts that — but what the operation's record would be priced at if one traded today.</p>
+    </div>
+    <div class="method-cell">
+      <h4>The anchor</h4>
+      <p>Every protocol whose token already trades carries both a market cap and a TVL in the snapshot. Their ratio is the market's revealed price of a dollar of locked value in that kind of business. Each category's median ratio, shrunk toward the global median in proportion to how few peers trade, is the price the model applies.</p>
+    </div>
+    <div class="method-cell">
+      <h4>The adjustments</h4>
+      <p>Two multipliers move the anchored value: momentum, the seven-day change in TVL, because capital voting with its feet is the fastest signal of a record improving or souring; and maturity, the days run with no token recorded, because a longer record means a larger user base any launch would reward.</p>
+    </div>
+    <div class="method-cell">
+      <h4>The honesty</h4>
+      <p>Every input is a figure the sealed snapshot itself carries. No protocol name is hardcoded anywhere in the model: the same function scores the biggest curator and the smallest new chain. Rows the model cannot score from the snapshot do not appear.</p>
+    </div>
+  </div>
 </section>
 
 <footer>

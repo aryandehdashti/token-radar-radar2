@@ -6,8 +6,9 @@
 // price of a dollar of locked value in that kind of business. A pre-token protocol's implied value is
 // its TVL priced at the ratio of its own category's trading peers, adjusted for momentum and maturity:
 //
-//   ratio(category) = median mcap/tvl over live-token protocols in the same category
-//                     (global median over all live protocols when the category has fewer than 3 peers)
+//   ratio(category) = shrinkage blend of the category's median mcap/tvl with the global median,
+//                     weighted by how many of the category's tokens trade (thin categories borrow
+//                     most of their price from the whole market's evidence, deep ones speak alone)
 //   base            = tvl_usd x ratio
 //   growthMult      = 1 + clamp(change_7d, -50, 100)/100 x GROWTH_WEIGHT
 //   maturityMult    = 0.7 + min(age_days, 1095)/1095 x 0.6     (range 0.7..1.3)
@@ -63,7 +64,7 @@ export const MODEL: ModelConstants = {
   min_peers: 3,
 };
 
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 export const EARLY_ROWS = 160;
 export const LIVE_ROWS = 30;
 
@@ -170,14 +171,19 @@ function median(xs: number[]): number {
   return s.length % 2 === 1 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 }
 
-/** The market's revealed mcap/tvl ratios: per category over live-token protocols, plus the global median. */
+/**
+ * The market's revealed mcap/tvl ratios: per category over live-token protocols, plus the global
+ * median. Broken microcaps poison a ratio — a token whose price is mostly noise can show a market
+ * cap many times its TVL, or nearly none — so ratios outside [0.005, 3] are excluded from the peer
+ * pool before any median is taken.
+ */
 export function peerRatios(protocols: SnapshotProtocol[]): { byCategory: Map<string, number>; counts: Map<string, number>; global: number } {
   const perCat = new Map<string, number[]>();
   const all: number[] = [];
   for (const p of protocols) {
     if (p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd <= 0) continue;
     const r = p.mcap_usd / p.tvl_usd;
-    if (!Number.isFinite(r) || r <= 0) continue;
+    if (!Number.isFinite(r) || r <= 0 || r > 3 || r < 0.005) continue;
     all.push(r);
     const cat = p.category ?? '(uncategorized)';
     if (!perCat.has(cat)) perCat.set(cat, []);
@@ -193,12 +199,24 @@ export function peerRatios(protocols: SnapshotProtocol[]): { byCategory: Map<str
   return { byCategory, counts, global };
 }
 
-/** The ratio one protocol is priced at: its category's median when enough peers trade, else the global median. */
+/**
+ * The ratio one protocol is priced at: a shrinkage blend of its category's median with the global
+ * median, weighted by the evidence behind each. A category whose tokens trade in numbers speaks for
+ * itself; one or two thin outliers pull the estimate only slightly away from what the market pays
+ * across the whole snapshot, and a category with no trading peers at all falls back to the global
+ * median exactly. Formally, with PRIOR_STRENGTH as the weight of the global evidence:
+ *
+ *   ratio = (categoryMedian x peers + global x PRIOR_STRENGTH) / (peers + PRIOR_STRENGTH)
+ */
+export const PRIOR_STRENGTH = 6;
+
 export function ratioFor(p: SnapshotProtocol, ratios: { byCategory: Map<string, number>; counts: Map<string, number>; global: number }, model: ModelConstants): { ratio: number; peers: number } {
   const cat = p.category ?? '(uncategorized)';
   const peers = ratios.counts.get(cat) ?? 0;
-  if (peers >= model.min_peers) return { ratio: ratios.byCategory.get(cat)!, peers };
-  return { ratio: ratios.global, peers };
+  if (peers === 0) return { ratio: ratios.global, peers };
+  const catMedian = ratios.byCategory.get(cat)!;
+  const ratio = (catMedian * peers + ratios.global * PRIOR_STRENGTH) / (peers + PRIOR_STRENGTH);
+  return { ratio, peers };
 }
 
 export function impliedValue(
@@ -292,10 +310,37 @@ function chainOf(p: SnapshotProtocol): string {
   return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
 }
 
+/** A realistic gas cost for one transaction on the protocol's first chain. */
+function gasOf(p: SnapshotProtocol): string {
+  const c = chainOf(p).toLowerCase();
+  if (c.includes('solana') || c.includes('sui') || c.includes('aptos')) return 'under $0.10';
+  if (c.includes('base') || c.includes('arbitrum') || c.includes('optimism') || c.includes('ink') || c.includes('unichain') || c.includes('linea') || c.includes('scroll') || c.includes('zksync') || c.includes('starknet')) return 'under $1';
+  if (c.includes('polygon') || c.includes('avalanche') || c.includes('binance') || c.includes('bsc') || c.includes('gnosis') || c.includes('celo') || c.includes('monad') || c.includes('flare') || c.includes('katana')) return 'under $0.50';
+  if (c.includes('ethereum')) return '$3-15';
+  if (c.includes('bitcoin') || c.includes('btc')) return '$2-8';
+  return '$1-10';
+}
+
 function capitalFor(p: SnapshotProtocol): number {
   // Position sizing: meaningful enough to matter in any points program, small against the pool so the
   // farmer's own capital is not the dilution. Roughly 0.05% of TVL, bounded $250..$25,000.
   return Math.min(25_000, Math.max(250, Math.round((p.tvl_usd * 0.0005) / 100) * 100));
+}
+
+/**
+ * How the position reads against the pool it joins: in a billion-dollar vault a few thousand dollars
+ * is one small fish among whales, and in a ten-million-dollar pool the same money is a visible share.
+ * The advice that follows changes with it.
+ */
+function scaleNote(p: SnapshotProtocol, cap: number): string {
+  const share = (cap / p.tvl_usd) * 100;
+  if (p.tvl_usd >= 1e9) {
+    return `In a pool this size your ${usd(cap)} is about ${share.toFixed(4)}% of the book — invisible as a share, so what counts is continuous presence and breadth of use rather than depth in one position.`;
+  }
+  if (p.tvl_usd >= 1e8) {
+    return `Your ${usd(cap)} is roughly ${share.toFixed(3)}% of the pool here — small but not dust, the size tier where consistent weekly interaction visibly separates an account from one-time pass-through capital.`;
+  }
+  return `Your ${usd(cap)} is about ${share.toFixed(2)}% of the whole protocol — a genuinely visible position, so even one continuous deposit puts the account in the meaningful percentiles of any usage-weighted distribution.`;
 }
 
 const usd = (n: number): string => `$${n.toLocaleString('en-US')}`;
@@ -309,10 +354,11 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
   const cap = capitalFor(p);
   const cat = p.category ?? '';
+  const gas = gasOf(p);
   const steps: FarmStep[] = [];
 
   steps.push({
-    text: `Open the protocol's own app and confirm it matches this snapshot's record: ${usd(p.tvl_usd)} of TVL on ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'} (${p.chains.slice(0, 3).join(', ') || chain}). Read its docs or points page for a live airdrop, points or incentive program before committing anything; a program that exists in writing is worth ten rumoured ones.`,
+    text: `Open the protocol's own app and confirm it matches this snapshot's record: ${usd(p.tvl_usd)} of TVL on ${p.chains.length} chain${p.chains.length === 1 ? '' : 's'} (${p.chains.slice(0, 3).join(', ') || chain}). Read its docs or points page for a live airdrop, points or incentive program before committing anything; a program that exists in writing is worth ten rumoured ones. ${scaleNote(p, cap)}`,
     cost: 'zero beyond an hour of reading',
     time: '30-60 minutes once',
   });
@@ -320,12 +366,12 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   if (cat === 'Risk Curators' || cat === 'Onchain Capital Allocator') {
     steps.push({
       text: `Deposit ${usd(cap)} into one of the curator's vaults through the underlying lending market it allocates into (the vault's own page names it). Pick the vault with the longest running record rather than the highest quoted APY: incentive weight usually follows the share of vault TVL you carry, not the rate.`,
-      cost: `${usd(cap)} of principal, plus gas under $5 on ${chain}`,
+      cost: `${usd(cap)} of principal, plus gas ${gas} on ${chain}`,
       time: '20 minutes to enter; capital stays locked in position',
     });
     steps.push({
       text: `Add a second, smaller deposit (about ${usd(Math.max(100, Math.round(cap / 4)))}) into a different vault of the same curator two weeks later. Curators typically weight unique-vault participation in any distribution, and two positions across two vaults read as two independent uses of the product.`,
-      cost: `${usd(Math.max(100, Math.round(cap / 4)))} more principal, gas under $5`,
+      cost: `${usd(Math.max(100, Math.round(cap / 4)))} more principal, gas ${gas}`,
       time: '15 minutes, once, a fortnight after the first deposit',
     });
   } else if (cat === 'RWA') {
@@ -336,13 +382,13 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
     });
     steps.push({
       text: `Subscribe for or buy ${usd(cap)} of the protocol's product (its vault share, note or yield token) on ${chain} and hold it in your own wallet, not on any exchange. Where the product offers a choice between a receipt token and a plain balance, take the receipt token: composable positions historically count double in retroactive distributions because they can also be used elsewhere.`,
-      cost: `${usd(cap)} principal, gas $2-20, any management spread in the product's own terms`,
+      cost: `${usd(cap)} principal, gas ${gas}, any management spread in the product's own terms`,
       time: '30 minutes to enter',
     });
   } else if (cat === 'Lending' || cat === 'CDP' || cat === 'Collateral Markets') {
     steps.push({
       text: `Supply ${usd(cap)} of a major asset (ETH, a liquid staking token or a stablecoin the market lists) on ${chain}, then borrow a smaller amount — about a third of the supply — against it. Both sides of the market usually count, and a two-sided position roughly doubles usage for the same locked capital at safe collateral ratios.`,
-      cost: `${usd(cap)} principal, gas $2-15, borrow interest a few per cent a year on the smaller leg`,
+      cost: `${usd(cap)} principal, gas ${gas}, borrow interest a few per cent a year on the smaller leg`,
       time: '25 minutes to open both sides',
     });
     steps.push({
@@ -353,7 +399,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   } else if (cat === 'Dexs' || cat === 'Basis Trading') {
     steps.push({
       text: `Provide ${usd(cap)} of liquidity in the protocol's highest-TVL pair on ${chain}, in the fee tier or vault the majority of existing liquidity sits in. Splitting across many pools dilutes a small account to nothing; one deep position in the dominant pool maximizes recorded share.`,
-      cost: `${usd(cap)} principal in both legs of the pair, gas $3-15, impermanent-loss risk while open`,
+      cost: `${usd(cap)} principal in both legs of the pair, gas ${gas}, impermanent-loss risk while open`,
       time: '30 minutes to enter',
     });
     steps.push({
@@ -364,18 +410,18 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   } else if (cat === 'Chain') {
     steps.push({
       text: `Bridge ${usd(cap)} to the chain with its official bridge rather than a third-party one, even if the fee is higher: official-bridge usage is the one action every new chain can measure unambiguously, and it has historically been the core criterion in network distributions.`,
-      cost: `${usd(cap)} principal moved, bridge fees and gas $5-25`,
+      cost: `${usd(cap)} principal moved, bridge fees and gas ${gas}`,
       time: '30-60 minutes including finality',
     });
     steps.push({
       text: `Use two or three of the chain's own native applications with that capital over the following weeks — its main exchange, its main money market — keeping the balance on-chain rather than withdrawing. Sustained on-chain presence, not the bridge event alone, is what separates a farmer from a passer-by in most allocations.`,
-      cost: 'gas under $20 across the weeks',
+      cost: 'gas ${gas} a week across the weeks',
       time: 'an hour or two spread over a month',
     });
   } else {
     steps.push({
       text: `Take the protocol's core action with ${usd(cap)} on ${chain}: the deposit, mint, stake or purchase that its TVL actually measures. If the product offers several variants, choose the one with the most existing capital rather than the best advertised return — recorded share of the main pool is what a distribution can measure.`,
-      cost: `${usd(cap)} principal, gas $2-15`,
+      cost: `${usd(cap)} principal, gas ${gas}`,
       time: '20-30 minutes once',
     });
     steps.push({

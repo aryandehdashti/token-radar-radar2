@@ -49,6 +49,42 @@
   document.getElementById('foot-note').textContent =
     'Implied value is the model\u2019s own claim of what the token would be worth if the record stayed as it is — not a prediction that any token will exist. Snapshot ' + R.as_of + ' · ' + esc(R.source) + ' · radar ' + esc(R.model_version) + '.';
 
+  // Category breakdown bars: implied value share by business, the shape of the pre-token field.
+  (function () {
+    var byCat = {};
+    R.rows.forEach(function (r) {
+      var c = r.category || 'uncategorized';
+      if (!byCat[c]) byCat[c] = { v: 0, n: 0 };
+      byCat[c].v += r.implied_value_usd;
+      byCat[c].n += 1;
+    });
+    var cats2 = Object.keys(byCat).map(function (c) { return { c: c, v: byCat[c].v, n: byCat[c].n }; });
+    cats2.sort(function (a, b) { return b.v - a.v; });
+    var top = cats2.slice(0, 8);
+    var restV = cats2.slice(8).reduce(function (a, x) { return a + x.v; }, 0);
+    var restN = cats2.slice(8).reduce(function (a, x) { return a + x.n; }, 0);
+    if (restV > 0) top.push({ c: 'everything else', v: restV, n: restN });
+    var max = top.length ? top[0].v : 1;
+    document.getElementById('catbars').innerHTML = top.map(function (x) {
+      var pct = Math.max(2, Math.round((x.v / max) * 100));
+      return '<div class="catbar-row" data-cat="' + esc(x.c) + '">' +
+        '<span class="catbar-name">' + esc(x.c) + '</span>' +
+        '<span class="catbar-track"><span class="catbar-fill" style="width:' + pct + '%"></span></span>' +
+        '<span class="catbar-v">' + fmtUsd(x.v) + ' <em>(' + x.n + ')</em></span>' +
+        '</div>';
+    }).join('');
+    document.getElementById('catbars').addEventListener('click', function (e) {
+      var row = e.target.closest('.catbar-row');
+      if (!row) return;
+      var c = row.getAttribute('data-cat');
+      if (c === 'everything else') return;
+      state.cat = c;
+      catSel.value = c;
+      render();
+      document.getElementById('board').scrollIntoView({ behavior: 'smooth' });
+    });
+  })();
+
   // State
   var state = { q: '', cat: '', chain: '', list: 'all', sortKey: 'implied_value_usd', asc: false };
 
