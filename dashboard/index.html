@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <div class="title-block">
+    <h1>Token Launch Radar</h1>
+    <p class="tagline">Protocols whose token does not exist yet, ranked by the value their record implies — and what to do about each one.</p>
+  </div>
+  <div class="header-stats" id="header-stats"></div>
+</header>
+
+<section class="model-note" id="model-note"></section>
+
+<div class="controls">
+  <input type="text" id="search" placeholder="Search name or slug…" autocomplete="off">
+  <select id="cat-filter"><option value="">All categories</option></select>
+  <select id="chain-filter"><option value="">All chains</option></select>
+  <select id="list-filter">
+    <option value="all">Board: watchlist + early</option>
+    <option value="watchlist">Watchlist only</option>
+    <option value="early">Early radar only</option>
+  </select>
+</div>
+
+<main>
+  <table id="board">
+    <thead>
+      <tr>
+        <th data-key="rank" class="num">#</th>
+        <th data-key="name">Protocol</th>
+        <th data-key="category">Category</th>
+        <th data-key="tvl_usd" class="num">TVL</th>
+        <th data-key="change_7d" class="num">7d Δ</th>
+        <th data-key="age_days" class="num">Age</th>
+        <th data-key="implied_value_usd" class="num sorted">Implied value</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</main>
+
+<div id="detail-overlay" class="hidden">
+  <div id="detail-panel">
+    <button id="detail-close" aria-label="Close">×</button>
+    <div id="detail-content"></div>
+  </div>
+</div>
+
+<section class="live-section">
+  <h2>The market's own prices</h2>
+  <p class="live-intro">These protocols' tokens already trade. Their market cap to TVL ratio is the anchor the implied values above are priced from — the median of each category is what the model applies to pre-token protocols in the same business.</p>
+  <table id="live">
+    <thead>
+      <tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">mcap / TVL</th></tr>
+    </thead>
+    <tbody id="live-rows"></tbody>
+  </table>
+</section>
+
+<footer>
+  <p id="foot-note"></p>
+</footer>
+
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
